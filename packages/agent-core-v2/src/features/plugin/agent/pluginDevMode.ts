@@ -25,6 +25,11 @@ import { UI_PLUGINS_FLAG_ID } from '../app/flag';
 import { KIMI_PLUGIN_DIR_PATH, KIMI_PLUGIN_ROOT_PATH, parseManifest } from '../app/manifest';
 import { IPluginService } from '../app/plugin';
 import { normalizePluginId, PLUGIN_NAME_REGEX } from '../app/types';
+import {
+  isKnownPluginActivationEvent,
+  isKnownPluginIconName,
+  suggestSimilarPluginIconNames,
+} from '../app/uiContract';
 import { IPluginUiGovernanceService } from '../app/uiGovernance';
 
 export const PLUGIN_DEV_TOOL_NAMES = [
@@ -94,6 +99,14 @@ const SCOPE_USAGE_RULES: ReadonlyArray<{
   {
     scope: 'workspace:read',
     pattern: /\bctx\.workspace\.(?:getCurrent|listSessions)\s*\(/,
+  },
+  {
+    scope: 'workspace:files',
+    pattern: /\bctx\.workspace\.(?:listFiles|readText)\s*\(/,
+  },
+  {
+    scope: 'workspace:git',
+    pattern: /\bctx\.workspace\.getGitStatus\s*\(/,
   },
   {
     scope: 'workspace:sessions',
@@ -178,7 +191,7 @@ const PLUGIN_DEV_FULL_REMINDER = [
 ].join('\n');
 
 const PLUGIN_DEV_SPARSE_REMINDER =
-  'Plugin Dev mode remains active. Use `plugin_read_diagnostics` first (`[permission-unapproved]`, `[permission-undeclared]`, `[network-blocked]`, `[runtime-error]` — never search Kimi Code host source code), `plugin_validate` before reloading, and `plugin_install_or_reload({ pluginId })` for in-place hot reload of installed plugins (or `{ pluginDir }` for external dev directories). Architecture anchor: `"main"` runs in a Web `<iframe sandbox="allow-scripts">` (auto-booted in background when `tools:register` / `hooks:register` / `commands:register` / `mentions:register` is approved); for local Node.js or host file access, declare top-level `stdio` `mcpServers` + `ctx.mcp.callTool` or top-level `hooks` (`trustLevel: "local-process"`) — never self-host a `127.0.0.1` HTTP server.';
+  'Plugin Dev mode remains active. Use `plugin_read_diagnostics` first (`[permission-unapproved]`, `[permission-undeclared]`, `[network-blocked]`, `[runtime-error]` — never search Kimi Code host source code), `plugin_validate` before reloading, and `plugin_install_or_reload({ pluginId })` for in-place hot reload of installed plugins (or `{ pluginDir }` for external dev directories). Architecture anchor: `"main"` runs in a Web `<iframe sandbox="allow-scripts">` (auto-booted in background when `activationEvents` or `tools:register` / `hooks:register` / `commands:register` / `mentions:register` is approved); to expose tools to the AI Agent use `mcpServers` or `ctx.tools.register`, and when the plugin UI needs private local Node.js / CLI / host file execution declare top-level `"backend": "./backend/index.mjs"` + `ctx.backend.call(method, args)` (where `method(args, ctx)` reads trusted `ctx.caller / ctx.pluginRoot / ctx.sessionId / ctx.cwd`) or top-level `hooks` (`trustLevel: "local-process"`) — never self-host a `127.0.0.1` HTTP server.';
 
 const PLUGIN_DEV_EXIT_REMINDER =
   'Plugin Dev mode is now off, and the `plugin_scaffold`, `plugin_validate`, `plugin_install_or_reload`, and `plugin_read_diagnostics` tools have been unmounted.';
@@ -443,6 +456,11 @@ export class AgentPluginDevService extends Service implements IAgentPluginDevSer
             type: 'boolean',
             description: 'Include an @ mention source and ctx.composer.insertReference button.',
           },
+          includeBackend: {
+            type: 'boolean',
+            description:
+              'Include a zero-dependency private local Node.js backend (./backend/index.mjs with top-level "backend": "./backend/index.mjs") wired to ctx.backend.call.',
+          },
           overwrite: {
             type: 'boolean',
             description: 'Overwrite existing files when true (defaults to false).',
@@ -529,21 +547,31 @@ export class AgentPluginDevService extends Service implements IAgentPluginDevSer
           const slots: ReadonlyArray<'page' | 'panel' | 'sessionCard'> =
             rawSlots.length > 0 ? [...new Set(rawSlots)] : ['page'];
           const includeMention = args['includeMention'] === true;
+          const includeBackend = args['includeBackend'] === true;
           const overwrite = args['overwrite'] === true;
 
           const manifestPath = path.join(targetDir, KIMI_PLUGIN_ROOT_PATH);
           const entryPath = path.join(targetDir, 'dist', 'index.js');
+          const backendModulePath = path.join(targetDir, 'backend', 'index.mjs');
           if (!overwrite) {
             const existingManifest = await stat(manifestPath).catch(() => undefined);
             const existingEntry = await stat(entryPath).catch(() => undefined);
-            if (existingManifest !== undefined || existingEntry !== undefined) {
+            const existingBackend = includeBackend
+              ? await stat(backendModulePath).catch(() => undefined)
+              : undefined;
+            if (
+              existingManifest !== undefined ||
+              existingEntry !== undefined ||
+              existingBackend !== undefined
+            ) {
               return failedToolReturn(
                 `Target directory "${targetDir}" already contains extension files. Pass overwrite: true to replace them.`,
               );
             }
           }
 
-          const scopes = ['session:write', 'workspace:read'];
+          const scopes: string[] = [];
+          if (slots.includes('page')) scopes.push('session:write');
           if (includeMention) scopes.push('mentions:register');
 
           const manifestObj: Record<string, unknown> = {
@@ -554,6 +582,7 @@ export class AgentPluginDevService extends Service implements IAgentPluginDevSer
             description,
             icon: 'plugin',
             main: './dist/index.js',
+            ...(includeBackend ? { backend: './backend/index.mjs' } : {}),
             ...(slots.includes('page')
               ? { pages: [{ id: 'home', title: displayName, icon: 'plugin' }] }
               : {}),
@@ -578,11 +607,18 @@ export class AgentPluginDevService extends Service implements IAgentPluginDevSer
             displayName,
             slots,
             includeMention,
+            includeBackend,
           });
 
           await mkdir(path.join(targetDir, 'dist'), { recursive: true });
           await writeFile(manifestPath, `${JSON.stringify(manifestObj, null, 2)}\n`, 'utf8');
           await writeFile(entryPath, entryCode, 'utf8');
+          const files = [manifestPath, entryPath];
+          if (includeBackend) {
+            await mkdir(path.dirname(backendModulePath), { recursive: true });
+            await writeFile(backendModulePath, buildScaffoldBackendMjs(), 'utf8');
+            files.push(backendModulePath);
+          }
 
           return textToolReturn(
             JSON.stringify(
@@ -590,7 +626,7 @@ export class AgentPluginDevService extends Service implements IAgentPluginDevSer
                 ok: true,
                 pluginId,
                 targetDir,
-                files: [manifestPath, entryPath],
+                files,
               },
               null,
               2,
@@ -888,12 +924,339 @@ export class AgentPluginDevService extends Service implements IAgentPluginDevSer
   }
 }
 
-interface StaticPluginValidationReport {
+export interface StaticPluginValidationReport {
   readonly valid: boolean;
   readonly pluginId?: string;
   readonly trustLevel?: string;
   readonly errors: readonly string[];
   readonly warnings: readonly string[];
+}
+
+const KNOWN_MANIFEST_TOP_LEVEL_KEYS = [
+  '$schema',
+  'id',
+  'name',
+  'displayName',
+  'icon',
+  'version',
+  'apiVersion',
+  'description',
+  'keywords',
+  'author',
+  'maintainers',
+  'repository',
+  'homepage',
+  'license',
+  'main',
+  'backend',
+  'activationEvents',
+  'pages',
+  'panels',
+  'sessionCards',
+  'marketplaces',
+  'settings',
+  'permissions',
+  'skills',
+  'rootSkillFallback',
+  'agents',
+  'sessionStart',
+  'mcpServers',
+  'hooks',
+  'commands',
+  'locales',
+  'interface',
+  'skillInstructions',
+  'systemPrompt',
+  'systemPromptPath',
+] as const;
+
+const KNOWN_PAGE_KEYS = ['id', 'title', 'icon', 'url'] as const;
+const KNOWN_PANEL_KEYS = ['id', 'title', 'icon', 'url', 'expandable', 'keepAlive'] as const;
+const KNOWN_SESSION_CARD_KEYS = ['id', 'title', 'url', 'order', 'collapsed'] as const;
+const KNOWN_MARKETPLACE_KEYS = ['id', 'title', 'url', 'page'] as const;
+const KNOWN_SETTING_KEYS = ['key', 'title', 'description', 'type', 'default', 'options'] as const;
+const KNOWN_SETTING_OPTION_KEYS = ['label', 'value'] as const;
+const KNOWN_PERMISSIONS_KEYS = ['network', 'sandbox', 'scopes'] as const;
+const KNOWN_AUTHOR_KEYS = ['name', 'email', 'url'] as const;
+const KNOWN_SESSION_START_KEYS = ['skill'] as const;
+const KNOWN_INTERFACE_KEYS = [
+  'displayName',
+  'shortDescription',
+  'longDescription',
+  'developerName',
+  'websiteURL',
+  'iconUrl',
+  'defaultLocale',
+  'locales',
+  'mcpOverrides',
+  'skillOverrides',
+] as const;
+const KNOWN_INTERFACE_OVERRIDE_KEYS = ['displayName', 'description', 'iconUrl'] as const;
+const KNOWN_BACKEND_KEYS = ['entry', 'env'] as const;
+const KNOWN_HOOK_KEYS = ['event', 'matcher', 'command', 'timeout'] as const;
+const KNOWN_MCP_SERVER_KEYS = [
+  'transport',
+  'command',
+  'args',
+  'env',
+  'cwd',
+  'executor',
+  'environment_id',
+  'url',
+  'headers',
+  'auth',
+  'bearerTokenEnvVar',
+  'enabled',
+  'deferred',
+  'startupTimeoutMs',
+  'toolTimeoutMs',
+  'enabledTools',
+  'disabledTools',
+] as const;
+
+const SUPPORTED_ICON_EXT_SET: ReadonlySet<string> = new Set([
+  '.svg',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.ico',
+  '.avif',
+]);
+const BUILTIN_ICON_CANDIDATE_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+function fieldEditDistance(left: string, right: string): number {
+  const a = left.toLowerCase();
+  const b = right.toLowerCase();
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = dp[0]!;
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const temp = dp[j]!;
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j]! + 1, dp[j - 1]! + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[b.length]!;
+}
+
+function findClosestKnownField(unknownKey: string, knownKeys: readonly string[]): string | undefined {
+  let bestKey: string | undefined;
+  let bestDist = Number.POSITIVE_INFINITY;
+  const maxDist = Math.max(1, Math.min(3, Math.floor(unknownKey.length / 2)));
+  for (const candidate of knownKeys) {
+    const dist = fieldEditDistance(unknownKey, candidate);
+    if (dist <= maxDist && dist < bestDist) {
+      bestDist = dist;
+      bestKey = candidate;
+    }
+  }
+  return bestKey;
+}
+
+function scanObjectUnknownKeys(
+  obj: Record<string, unknown>,
+  knownKeys: readonly string[],
+  pathPrefix: string,
+  skipKeys: ReadonlySet<string>,
+  warnings: string[],
+): void {
+  const knownSet = new Set<string>(knownKeys);
+  for (const key of Object.keys(obj)) {
+    if (knownSet.has(key) || skipKeys.has(key)) continue;
+    const suggestion = findClosestKnownField(key, knownKeys);
+    const fullPath = pathPrefix ? `${pathPrefix}.${key}` : key;
+    const hint = suggestion !== undefined ? ` (did you mean "${suggestion}"?)` : '';
+    warnings.push(`Unknown manifest field "${fullPath}"${hint}.`);
+  }
+}
+
+function scanArrayItemUnknownKeys(
+  rawList: unknown,
+  knownKeys: readonly string[],
+  listPath: string,
+  warnings: string[],
+): void {
+  if (!Array.isArray(rawList)) return;
+  rawList.forEach((item, index) => {
+    if (isPlainRecord(item)) {
+      scanObjectUnknownKeys(item, knownKeys, `${listPath}[${index}]`, new Set(), warnings);
+    }
+  });
+}
+
+function collectUnknownManifestFieldWarnings(rawObj: Record<string, unknown>): string[] {
+  const warnings: string[] = [];
+  const topSkip = new Set<string>(REMOVED_MANIFEST_TOP_KEYS);
+  scanObjectUnknownKeys(rawObj, KNOWN_MANIFEST_TOP_LEVEL_KEYS, '', topSkip, warnings);
+
+  scanArrayItemUnknownKeys(rawObj['pages'], KNOWN_PAGE_KEYS, 'pages', warnings);
+  scanArrayItemUnknownKeys(rawObj['panels'], KNOWN_PANEL_KEYS, 'panels', warnings);
+  scanArrayItemUnknownKeys(rawObj['sessionCards'], KNOWN_SESSION_CARD_KEYS, 'sessionCards', warnings);
+  scanArrayItemUnknownKeys(rawObj['marketplaces'], KNOWN_MARKETPLACE_KEYS, 'marketplaces', warnings);
+  scanArrayItemUnknownKeys(rawObj['hooks'], KNOWN_HOOK_KEYS, 'hooks', warnings);
+
+  if (Array.isArray(rawObj['settings'])) {
+    rawObj['settings'].forEach((setting, index) => {
+      if (!isPlainRecord(setting)) return;
+      const settingPath = `settings[${index}]`;
+      scanObjectUnknownKeys(setting, KNOWN_SETTING_KEYS, settingPath, new Set(), warnings);
+      scanArrayItemUnknownKeys(
+        setting['options'],
+        KNOWN_SETTING_OPTION_KEYS,
+        `${settingPath}.options`,
+        warnings,
+      );
+    });
+  }
+
+  if (isPlainRecord(rawObj['permissions'])) {
+    scanObjectUnknownKeys(
+      rawObj['permissions'],
+      KNOWN_PERMISSIONS_KEYS,
+      'permissions',
+      new Set<string>(REMOVED_PERMISSION_KEYS),
+      warnings,
+    );
+  }
+
+  if (isPlainRecord(rawObj['author'])) {
+    scanObjectUnknownKeys(rawObj['author'], KNOWN_AUTHOR_KEYS, 'author', new Set(), warnings);
+  }
+
+  if (isPlainRecord(rawObj['backend'])) {
+    scanObjectUnknownKeys(rawObj['backend'], KNOWN_BACKEND_KEYS, 'backend', new Set(), warnings);
+  }
+
+  if (isPlainRecord(rawObj['sessionStart'])) {
+    scanObjectUnknownKeys(
+      rawObj['sessionStart'],
+      KNOWN_SESSION_START_KEYS,
+      'sessionStart',
+      new Set(),
+      warnings,
+    );
+  }
+
+  if (isPlainRecord(rawObj['interface'])) {
+    const rawIface = rawObj['interface'];
+    scanObjectUnknownKeys(rawIface, KNOWN_INTERFACE_KEYS, 'interface', new Set(), warnings);
+    for (const overrideBucket of ['mcpOverrides', 'skillOverrides'] as const) {
+      const mapVal = rawIface[overrideBucket];
+      if (!isPlainRecord(mapVal)) continue;
+      for (const [entryKey, entryVal] of Object.entries(mapVal)) {
+        if (isPlainRecord(entryVal)) {
+          scanObjectUnknownKeys(
+            entryVal,
+            KNOWN_INTERFACE_OVERRIDE_KEYS,
+            `interface.${overrideBucket}.${entryKey}`,
+            new Set(),
+            warnings,
+          );
+        }
+      }
+    }
+  }
+
+  if (isPlainRecord(rawObj['mcpServers'])) {
+    for (const [serverName, serverVal] of Object.entries(rawObj['mcpServers'])) {
+      if (isPlainRecord(serverVal)) {
+        scanObjectUnknownKeys(
+          serverVal,
+          KNOWN_MCP_SERVER_KEYS,
+          `mcpServers.${serverName}`,
+          new Set(),
+          warnings,
+        );
+      }
+    }
+  }
+
+  return warnings;
+}
+
+function validateManifestIconValue(
+  rawIcon: unknown,
+  fieldPath: string,
+  allowHttpUrl: boolean,
+  warnings: string[],
+): void {
+  if (typeof rawIcon !== 'string') return;
+  const trimmed = rawIcon.trim();
+  if (trimmed.length === 0) return;
+  if (
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    trimmed.startsWith('..\\') ||
+    trimmed.startsWith('data:') ||
+    path.isAbsolute(trimmed)
+  ) {
+    return;
+  }
+  if (allowHttpUrl && /^https?:\/\//i.test(trimmed)) {
+    return;
+  }
+  if (
+    !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed) &&
+    SUPPORTED_ICON_EXT_SET.has(path.extname(trimmed).toLowerCase())
+  ) {
+    return;
+  }
+  if (!BUILTIN_ICON_CANDIDATE_RE.test(trimmed)) {
+    return;
+  }
+  if (!isKnownPluginIconName(trimmed)) {
+    const suggestions = suggestSimilarPluginIconNames(trimmed, 5);
+    warnings.push(
+      `Unknown built-in icon "${trimmed}" in "${fieldPath}" (falls back to default "plugin" glyph at runtime). Similar available icons: ${suggestions.join(', ')}.`,
+    );
+  }
+}
+
+function collectManifestIconAndActivationWarnings(rawObj: Record<string, unknown>): string[] {
+  const warnings: string[] = [];
+
+  validateManifestIconValue(rawObj['icon'], 'icon', true, warnings);
+  if (isPlainRecord(rawObj['interface'])) {
+    validateManifestIconValue(rawObj['interface']['iconUrl'], 'interface.iconUrl', true, warnings);
+  }
+  if (Array.isArray(rawObj['pages'])) {
+    rawObj['pages'].forEach((page, index) => {
+      if (isPlainRecord(page)) {
+        validateManifestIconValue(page['icon'], `pages[${index}].icon`, false, warnings);
+      }
+    });
+  }
+  if (Array.isArray(rawObj['panels'])) {
+    rawObj['panels'].forEach((panel, index) => {
+      if (isPlainRecord(panel)) {
+        validateManifestIconValue(panel['icon'], `panels[${index}].icon`, false, warnings);
+      }
+    });
+  }
+
+  if (Array.isArray(rawObj['activationEvents'])) {
+    rawObj['activationEvents'].forEach((item, index) => {
+      if (typeof item !== 'string') return;
+      const trimmed = item.trim();
+      if (trimmed.length > 0 && !isKnownPluginActivationEvent(trimmed)) {
+        warnings.push(
+          `Unknown activation event "${trimmed}" at "activationEvents[${index}]" (supported events: "onStartup", "onSessionOpen", "onToolCall", "onToolCall:<toolName>").`,
+        );
+      }
+    });
+    if (
+      rawObj['activationEvents'].length > 0 &&
+      (typeof rawObj['main'] !== 'string' || rawObj['main'].trim().length === 0)
+    ) {
+      warnings.push('Manifest declares "activationEvents" without a "main" entry module.');
+    }
+  }
+
+  return warnings;
 }
 
 async function collectPluginJsFiles(rootDir: string): Promise<string[]> {
@@ -906,7 +1269,7 @@ async function collectPluginJsFiles(rootDir: string): Promise<string[]> {
       const fullPath = path.join(currentDir, entry.name);
       if (entry.isDirectory()) {
         await walk(fullPath, depth + 1);
-      } else if (entry.isFile() && /\.(?:m?js|ts)$/i.test(entry.name)) {
+      } else if (entry.isFile() && /\.(?:[mc]?js|ts)$/i.test(entry.name)) {
         results.push(fullPath);
       }
     }
@@ -915,7 +1278,9 @@ async function collectPluginJsFiles(rootDir: string): Promise<string[]> {
   return results;
 }
 
-async function runStaticPluginValidation(pluginDir: string): Promise<StaticPluginValidationReport> {
+export async function runStaticPluginValidation(
+  pluginDir: string,
+): Promise<StaticPluginValidationReport> {
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -938,45 +1303,50 @@ async function runStaticPluginValidation(pluginDir: string): Promise<StaticPlugi
 
   if (rawJsonText) {
     try {
-      const rawObj = JSON.parse(rawJsonText) as Record<string, unknown>;
-      for (const removedKey of REMOVED_MANIFEST_TOP_KEYS) {
-        if (rawObj[removedKey] !== undefined) {
-          errors.push(
-            `Manifest uses removed top-level field "${removedKey}". Use the flat top-level contract (id, name, apiVersion, main, pages, panels, sessionCards, marketplaces, settings, permissions).`,
-          );
-        }
-      }
-      if (isPlainRecord(rawObj['permissions'])) {
-        for (const removedPermKey of REMOVED_PERMISSION_KEYS) {
-          if (rawObj['permissions'][removedPermKey] !== undefined) {
+      const parsedRaw: unknown = JSON.parse(rawJsonText);
+      if (isPlainRecord(parsedRaw)) {
+        const rawObj = parsedRaw;
+        for (const removedKey of REMOVED_MANIFEST_TOP_KEYS) {
+          if (rawObj[removedKey] !== undefined) {
             errors.push(
-              `Manifest "permissions.${removedPermKey}" has been removed. Declare static network, sandbox, and scopes only.`,
+              `Manifest uses removed top-level field "${removedKey}". Use the flat top-level contract (id, name, apiVersion, main, activationEvents, pages, panels, sessionCards, marketplaces, settings, permissions).`,
             );
           }
         }
-      }
-      if (Array.isArray(rawObj['marketplaces']) && rawObj['marketplaces'].length > 0) {
-        const rawScopes = isPlainRecord(rawObj['permissions'])
-          ? rawObj['permissions']['scopes']
-          : undefined;
-        if (!Array.isArray(rawScopes) || !rawScopes.includes('plugins:manage')) {
-          errors.push(
-            'Manifest declares "marketplaces" but "permissions.scopes" is missing "plugins:manage". Add "plugins:manage" so users can approve the marketplace sources.',
-          );
+        if (isPlainRecord(rawObj['permissions'])) {
+          for (const removedPermKey of REMOVED_PERMISSION_KEYS) {
+            if (rawObj['permissions'][removedPermKey] !== undefined) {
+              errors.push(
+                `Manifest "permissions.${removedPermKey}" has been removed. Declare static network, sandbox, and scopes only.`,
+              );
+            }
+          }
         }
-      }
-      if (Array.isArray(rawObj['settings'])) {
-        for (const item of rawObj['settings']) {
-          if (!isPlainRecord(item)) continue;
-          const key = typeof item['key'] === 'string' ? item['key'] : '';
-          const type = typeof item['type'] === 'string' ? item['type'] : '';
-          if (
-            /(?:secret|token|apikey|api_key|password|passwd|private_key)/i.test(key) &&
-            type !== 'secret'
-          ) {
+        warnings.push(...collectUnknownManifestFieldWarnings(rawObj));
+        warnings.push(...collectManifestIconAndActivationWarnings(rawObj));
+        if (Array.isArray(rawObj['marketplaces']) && rawObj['marketplaces'].length > 0) {
+          const rawScopes = isPlainRecord(rawObj['permissions'])
+            ? rawObj['permissions']['scopes']
+            : undefined;
+          if (!Array.isArray(rawScopes) || !rawScopes.includes('plugins:manage')) {
             errors.push(
-              `Setting "${key}" looks like a credential and must use "type": "secret" without a plaintext default.`,
+              'Manifest declares "marketplaces" but "permissions.scopes" is missing "plugins:manage". Add "plugins:manage" so users can approve the marketplace sources.',
             );
+          }
+        }
+        if (Array.isArray(rawObj['settings'])) {
+          for (const item of rawObj['settings']) {
+            if (!isPlainRecord(item)) continue;
+            const key = typeof item['key'] === 'string' ? item['key'] : '';
+            const type = typeof item['type'] === 'string' ? item['type'] : '';
+            if (
+              /(?:secret|token|apikey|api_key|password|passwd|private_key)/i.test(key) &&
+              type !== 'secret'
+            ) {
+              errors.push(
+                `Setting "${key}" looks like a credential and must use "type": "secret" without a plaintext default.`,
+              );
+            }
           }
         }
       }
@@ -1051,11 +1421,33 @@ async function runStaticPluginValidation(pluginDir: string): Promise<StaticPlugi
   };
 }
 
+function buildScaffoldBackendMjs(): string {
+  return [
+    `export default {`,
+    `  async readState(args, ctx) {`,
+    `    const limit = typeof args?.limit === 'number' ? args.limit : 10;`,
+    `    return {`,
+    `      caller: ctx.caller ?? 'ui',`,
+    `      pluginId: ctx.pluginId ?? null,`,
+    `      pluginRoot: ctx.pluginRoot ?? null,`,
+    `      sessionId: ctx.sessionId ?? null,`,
+    `      cwd: ctx.cwd ?? null,`,
+    `      workspaceRoot: ctx.workspaceRoot ?? null,`,
+    `      limit,`,
+    `      items: []`,
+    `    };`,
+    `  }`,
+    `};`,
+    ``,
+  ].join('\n');
+}
+
 function buildScaffoldEntryJs(input: {
   readonly pluginId: string;
   readonly displayName: string;
   readonly slots: ReadonlyArray<'page' | 'panel' | 'sessionCard'>;
   readonly includeMention: boolean;
+  readonly includeBackend?: boolean;
 }): string {
   const lines: string[] = [
     `const SAMPLE_ITEMS = [`,
@@ -1156,6 +1548,18 @@ function buildScaffoldEntryJs(input: {
       `        inputEl.addEventListener('input', (ev) => { query = ev.target.value; render(); });`,
       `        searchWrap.appendChild(inputEl);`,
       `        toolbar.appendChild(searchWrap);`,
+      ...(input.includeBackend === true
+        ? [
+            `        const syncBtn = document.createElement('button');`,
+            `        syncBtn.type = 'button';`,
+            `        syncBtn.className = 'kc-btn';`,
+            `        syncBtn.textContent = tr('同步本地状态', 'Sync Local State');`,
+            `        syncBtn.addEventListener('click', () => {`,
+            `          void ctx.backend.call('readState', { limit: 10 });`,
+            `        });`,
+            `        toolbar.appendChild(syncBtn);`,
+          ]
+        : []),
       ``,
       `        const list = document.createElement('div');`,
       `        list.className = 'kc-row-list';`,

@@ -20,6 +20,7 @@ import {
   useUiPlugins,
 } from '../../../src/renderer/client/plugins';
 import { workspacesStore } from '../../../src/renderer/client/stores/workspaces';
+import { sessionsStore } from '../../../src/renderer/client/stores/sessions';
 import {
   closePluginBench,
   connectPlugin,
@@ -185,6 +186,113 @@ describe('a plugin cannot act for another plugin', () => {
     expect(written.mock.calls).toEqual([['thief', { path: 'notes.txt', content: 'x', encoding: 'utf8' }]]);
     expect(called.mock.calls).toEqual([['thief', 'tracker', 'list', { a: 1 }]]);
     expect(usePlugins().state.installed.map((item) => item.uiGovernance?.dataDirBytes)).toEqual([0, 9]);
+  });
+
+  it('attaches the active sessionId to mcp.callTool and backend.call, ignores spoofed sessionId from sandbox params, and forwards backend.callAbort signals', async () => {
+    const calledMcp = vi.fn(async () => ({ content: [], isError: false }));
+    let backendAbortSignal: AbortSignal | undefined;
+    const calledBackend = vi.fn(
+      async (
+        _pluginId: string,
+        _method: string,
+        _args?: unknown,
+        options?: { signal?: AbortSignal },
+      ) => {
+        backendAbortSignal = options?.signal;
+        return { result: { pages: 3 } };
+      },
+    );
+    bench({
+      callPluginMcpTool: calledMcp as never,
+      callPluginBackend: calledBackend as never,
+    });
+    const { request } = await connectPlugin({
+      id: 'latex-preview',
+      summary: { mcpServerCount: 1, enabledMcpServerCount: 1, hasBackend: true },
+    });
+
+    sessionsStore().activeSessionId = null;
+    await request('mcp.callTool', {
+      serverName: 'shared',
+      toolName: 'read_state',
+      args: { limit: 5 },
+      sessionId: 'spoofed-session-id',
+    });
+    await request('backend.call', {
+      method: 'compilePdf',
+      args: { texFile: 'main.tex' },
+      hasArgs: true,
+      sessionId: 'spoofed-session-id',
+      callRequestId: 'bcall-1',
+    });
+
+    sessionsStore().activeSessionId = 'session-active-42';
+    await request('mcp.callTool', {
+      serverName: 'shared',
+      toolName: 'read_state',
+      args: { limit: 10 },
+      sessionId: 'spoofed-session-id',
+    });
+    const backendOut = await request('backend.call', {
+      method: 'compilePdf',
+      args: { texFile: 'appendix.tex' },
+      hasArgs: true,
+      timeoutMs: 90_000,
+      sessionId: 'spoofed-session-id',
+      callRequestId: 'bcall-2',
+    });
+    expect(backendOut).toEqual({ result: { pages: 3 } });
+
+    expect(calledMcp.mock.calls).toEqual([
+      ['latex-preview', 'shared', 'read_state', { limit: 5 }],
+      ['latex-preview', 'shared', 'read_state', { limit: 10 }, { sessionId: 'session-active-42' }],
+    ]);
+    expect(calledBackend.mock.calls).toEqual([
+      [
+        'latex-preview',
+        'compilePdf',
+        { texFile: 'main.tex' },
+        expect.objectContaining({ hasArgs: true, timeoutMs: 120_000 }),
+      ],
+      [
+        'latex-preview',
+        'compilePdf',
+        { texFile: 'appendix.tex' },
+        expect.objectContaining({
+          hasArgs: true,
+          sessionId: 'session-active-42',
+          timeoutMs: 90_000,
+        }),
+      ],
+    ]);
+
+    let resolvePendingBackend!: () => void;
+    calledBackend.mockImplementationOnce(
+      async (
+        _pluginId: string,
+        _method: string,
+        _args?: unknown,
+        options?: { signal?: AbortSignal },
+      ) => {
+        backendAbortSignal = options?.signal;
+        await new Promise<void>((resolve) => {
+          resolvePendingBackend = resolve;
+          options?.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { result: null };
+      },
+    );
+    const pendingCall = request('backend.call', {
+      method: 'longCompile',
+      callRequestId: 'bcall-abort-9',
+    });
+    const abortReply = await request('backend.callAbort', {
+      callRequestId: 'bcall-abort-9',
+    });
+    expect(abortReply).toEqual({ aborted: true });
+    expect(backendAbortSignal?.aborted).toBe(true);
+    resolvePendingBackend();
+    await pendingCall;
   });
 
   it('cannot remove the tools, hooks, commands and cards another plugin registered', async () => {

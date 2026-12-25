@@ -52,6 +52,10 @@ import type {
   AppExportedPluginPackage,
   AppPluginCapabilities,
   AppPluginDiagnosticReportInput,
+  AppPluginExternalAuthBeginInput,
+  AppPluginExternalAuthBeginResult,
+  AppPluginExternalAuthCompleteInput,
+  AppPluginExternalAuthCompleteResult,
   AppPluginFsEntry,
   AppPluginGovernancePatch,
   AppPluginInstallInput,
@@ -64,6 +68,12 @@ import type {
   AppPluginPreviewInput,
   AppPluginSummary,
   AppPluginUiGovernance,
+  AppPluginWorkspaceGitStatus,
+  AppPluginWorkspaceGitStatusInput,
+  AppPluginWorkspaceListFilesInput,
+  AppPluginWorkspaceListFilesResult,
+  AppPluginWorkspaceReadTextInput,
+  AppPluginWorkspaceReadTextResult,
   PluginWsBridgeHandlers,
   PluginWsHookRegisterInput,
   PluginWsHookResultInput,
@@ -323,11 +333,18 @@ import type {
   WirePluginKvList,
   WirePluginCustomMarketplacesResponse,
   WirePluginMarketplaceResponse,
+  WirePluginBackendCallResponse,
   WirePluginMcpToolCallResponse,
+  WirePluginExternalAuthBeginResponse,
+  WirePluginExternalAuthCancelResponse,
+  WirePluginExternalAuthCompleteResponse,
   WirePluginNetFetchResponse,
   WirePluginPackageExportResponse,
   WirePluginSummary,
   WirePluginUiGovernance,
+  WirePluginWorkspaceGitStatusResponse,
+  WirePluginWorkspaceListFilesResponse,
+  WirePluginWorkspaceReadTextResponse,
   WirePluginWorktreeCheckMergedResponse,
   WireResolvedPluginSettings,
   WirePromptSubmitResult,
@@ -1761,6 +1778,79 @@ export class DaemonKimiWebApi implements KimiWebApi {
     return { merged: data.merged, dirty: data.dirty };
   }
 
+  async pluginWorkspaceGitStatus(
+    pluginId: string,
+    input?: AppPluginWorkspaceGitStatusInput,
+  ): Promise<AppPluginWorkspaceGitStatus> {
+    const data = await this.http.post<WirePluginWorkspaceGitStatusResponse>(
+      `/plugins/${encodeURIComponent(pluginId)}/workspace:git-status`,
+      {
+        ...(input?.workspaceId !== undefined ? { workspace_id: input.workspaceId } : {}),
+        ...(input?.sessionId !== undefined ? { session_id: input.sessionId } : {}),
+        ...(input?.cwd !== undefined ? { cwd: input.cwd } : {}),
+      },
+    );
+    return {
+      cwd: data.cwd,
+      branch: data.branch,
+      headSha: data.head_sha,
+      ahead: data.ahead,
+      behind: data.behind,
+      detached: data.detached,
+      clean: data.clean,
+      ...(data.upstream !== undefined ? { upstream: data.upstream } : {}),
+      entries: data.entries.map((entry) => ({
+        path: entry.path,
+        status: entry.status,
+        staged: entry.staged,
+        ...(entry.index_status !== undefined ? { indexStatus: entry.index_status } : {}),
+        ...(entry.worktree_status !== undefined ? { worktreeStatus: entry.worktree_status } : {}),
+        ...(entry.renamed_from !== undefined ? { renamedFrom: entry.renamed_from } : {}),
+      })),
+    };
+  }
+
+  async pluginWorkspaceListFiles(
+    pluginId: string,
+    input?: AppPluginWorkspaceListFilesInput,
+  ): Promise<AppPluginWorkspaceListFilesResult> {
+    const data = await this.http.post<WirePluginWorkspaceListFilesResponse>(
+      `/plugins/${encodeURIComponent(pluginId)}/workspace:list-files`,
+      {
+        ...(input?.workspaceId !== undefined ? { workspace_id: input.workspaceId } : {}),
+        ...(input?.sessionId !== undefined ? { session_id: input.sessionId } : {}),
+        ...(input?.subPath !== undefined ? { sub_path: input.subPath } : {}),
+        ...(input?.glob !== undefined ? { glob: input.glob } : {}),
+        ...(input?.maxEntries !== undefined ? { max_entries: input.maxEntries } : {}),
+        ...(input?.includeHidden !== undefined ? { include_hidden: input.includeHidden } : {}),
+      },
+    );
+    return {
+      files: [...data.files],
+      truncated: data.truncated,
+    };
+  }
+
+  async pluginWorkspaceReadText(
+    pluginId: string,
+    input: AppPluginWorkspaceReadTextInput,
+  ): Promise<AppPluginWorkspaceReadTextResult> {
+    const data = await this.http.post<WirePluginWorkspaceReadTextResponse>(
+      `/plugins/${encodeURIComponent(pluginId)}/workspace:read-text`,
+      {
+        ...(input.workspaceId !== undefined ? { workspace_id: input.workspaceId } : {}),
+        ...(input.sessionId !== undefined ? { session_id: input.sessionId } : {}),
+        path: input.path,
+        ...(input.maxBytes !== undefined ? { max_bytes: input.maxBytes } : {}),
+      },
+    );
+    return {
+      path: data.path,
+      content: data.content,
+      sizeBytes: data.size_bytes,
+    };
+  }
+
   async reportPluginDiagnostic(
     pluginId: string,
     input: AppPluginDiagnosticReportInput,
@@ -1781,10 +1871,15 @@ export class DaemonKimiWebApi implements KimiWebApi {
     serverName: string,
     toolName: string,
     args?: Record<string, unknown>,
+    options?: { sessionId?: string },
   ): Promise<AppPluginMcpToolCallResult> {
+    const sessionId = options?.sessionId?.trim();
     const data = await this.http.post<WirePluginMcpToolCallResponse>(
       `/plugins/${encodeURIComponent(pluginId)}/mcp/${encodeURIComponent(serverName)}/tools/${encodeURIComponent(toolName)}:call`,
-      { arguments: args ?? {} },
+      {
+        arguments: args ?? {},
+        ...(sessionId ? { session_id: sessionId } : {}),
+      },
     );
     return {
       content: data.content,
@@ -1793,6 +1888,36 @@ export class DaemonKimiWebApi implements KimiWebApi {
         ? { structuredContent: data.structured_content }
         : {}),
     };
+  }
+
+  async callPluginBackend(
+    pluginId: string,
+    method: string,
+    args?: unknown,
+    options?: {
+      hasArgs?: boolean;
+      sessionId?: string;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ result: unknown }> {
+    const sessionId = options?.sessionId?.trim();
+    const timeoutMs = options?.timeoutMs ?? 120_000;
+    const hasArgs = options?.hasArgs ?? args !== undefined;
+    const data = await this.http.post<WirePluginBackendCallResponse>(
+      `/plugins/${encodeURIComponent(pluginId)}/backend:call`,
+      {
+        method,
+        ...(hasArgs ? { args } : {}),
+        ...(sessionId ? { session_id: sessionId } : {}),
+        ...(options?.timeoutMs !== undefined ? { timeout_ms: options.timeoutMs } : {}),
+      },
+      {
+        ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+        timeoutMs: Math.max(35_000, timeoutMs + 5_000),
+      },
+    );
+    return { result: data.result };
   }
 
   async pluginNetFetch(
@@ -1807,17 +1932,74 @@ export class DaemonKimiWebApi implements KimiWebApi {
         ...(input.method !== undefined ? { method: input.method } : {}),
         ...(input.headers !== undefined ? { headers: input.headers } : {}),
         ...(input.body !== undefined ? { body: input.body } : {}),
+        ...(input.bodyBase64 !== undefined ? { body_base64: input.bodyBase64 } : {}),
         ...(input.timeoutMs !== undefined ? { timeout_ms: input.timeoutMs } : {}),
         ...(input.redirect !== undefined ? { redirect: input.redirect } : {}),
       },
-      { timeoutMs: Math.max(35_000, timeoutMs + 5_000) },
+      {
+        ...(input.signal !== undefined ? { signal: input.signal } : {}),
+        timeoutMs: Math.max(35_000, timeoutMs + 5_000),
+      },
     );
     return {
       status: data.status,
       statusText: data.status_text,
       headers: { ...data.headers },
       bodyText: data.body_text,
+      ...(data.body_base64 !== undefined ? { bodyBase64: data.body_base64 } : {}),
+      ...(data.redirected !== undefined ? { redirected: data.redirected } : {}),
     };
+  }
+
+  async beginPluginExternalAuth(
+    pluginId: string,
+    input: AppPluginExternalAuthBeginInput,
+  ): Promise<AppPluginExternalAuthBeginResult> {
+    const data = await this.http.post<WirePluginExternalAuthBeginResponse>(
+      `/plugins/${encodeURIComponent(pluginId)}/auth:begin`,
+      {
+        auth_url: input.authUrl,
+        ...(input.callbackPath !== undefined ? { callback_path: input.callbackPath } : {}),
+        ...(input.timeoutMs !== undefined ? { timeout_ms: input.timeoutMs } : {}),
+      },
+    );
+    return {
+      flowId: data.flow_id,
+      authUrl: data.auth_url,
+      redirectUri: data.redirect_uri,
+      state: data.state,
+    };
+  }
+
+  async completePluginExternalAuth(
+    pluginId: string,
+    input: AppPluginExternalAuthCompleteInput,
+  ): Promise<AppPluginExternalAuthCompleteResult> {
+    const timeoutMs = input.timeoutMs ?? 185_000;
+    const data = await this.http.post<WirePluginExternalAuthCompleteResponse>(
+      `/plugins/${encodeURIComponent(pluginId)}/auth:complete`,
+      {
+        flow_id: input.flowId,
+        ...(input.callbackUrl !== undefined ? { callback_url: input.callbackUrl } : {}),
+      },
+      {
+        ...(input.signal !== undefined ? { signal: input.signal } : {}),
+        timeoutMs: Math.max(timeoutMs + 5_000, 10_000),
+      },
+    );
+    return {
+      callbackUrl: data.callback_url,
+      params: { ...data.params },
+      ...(data.code !== undefined ? { code: data.code } : {}),
+      state: data.state,
+    };
+  }
+
+  async cancelPluginExternalAuth(pluginId: string, flowId: string): Promise<{ ok: true }> {
+    return this.http.post<WirePluginExternalAuthCancelResponse>(
+      `/plugins/${encodeURIComponent(pluginId)}/auth:cancel`,
+      { flow_id: flowId },
+    );
   }
 
   async exportPluginPackage(pluginId: string): Promise<AppExportedPluginPackage> {
