@@ -204,6 +204,16 @@ export function createWorkspaceBoot(deps: WorkspaceBootDeps) {
       deps.connectEventsIfNeeded?.();
       bootStage.value = 'server';
       void deps.modelProvider.loadProviders();
+      const loadConfig = () => trace('config', 'load', (reportError) => configStore().loadConfig(reportError));
+      const requestFirstPage = () => {
+        let groups!: FiredSessionGroupPage;
+        const firstPage = trace('sessions', 'first-page', (reportError) => {
+          groups = sessionListStore().fireFirstSessionGroupPage(options, reportError);
+          return groups.firstPage;
+        });
+        return { ...groups, firstPage };
+      };
+      const early = firstLoad ? { config: loadConfig(), firstPage: requestFirstPage() } : undefined;
       await Promise.all([
         trace('server', 'health', () => api.getHealth()).catch(() => null),
         trace('server', 'server-meta', (reportError) => configStore().refreshServerMeta(reportError)),
@@ -215,20 +225,16 @@ export function createWorkspaceBoot(deps: WorkspaceBootDeps) {
       options.signal.throwIfAborted();
       bootStage.value = 'config';
       if (PERF_DELAY_MS > 0) await new Promise((resolve) => setTimeout(resolve, PERF_DELAY_MS));
-      await trace('config', 'load', (reportError) => configStore().loadConfig(reportError));
+      await (early?.config ?? loadConfig());
       options.signal.throwIfAborted();
 
       bootStage.value = 'sessions';
-      let firedGroups!: FiredSessionGroupPage;
-      const firstPage = trace('sessions', 'first-page', (reportError) => {
-        firedGroups = sessionListStore().fireFirstSessionGroupPage(options, reportError);
-        return firedGroups.firstPage;
-      });
+      const firedGroups = early?.firstPage ?? requestFirstPage();
       options.signal = firedGroups.signal;
       await loadWorkspaces((step, request) => trace('sessions', `workspaces.${step}`, request));
       options.signal.throwIfAborted();
       const initialLoad = await trace('sessions', 'initial', (reportError) =>
-        sessionListStore().loadInitialSessionsByWorkspace({ ...firedGroups, firstPage }, reportError));
+        sessionListStore().loadInitialSessionsByWorkspace(firedGroups, reportError));
       options.signal.throwIfAborted();
       if (initialLoad !== undefined) {
         sessionListStore().setSessionsPreservingLiveUsage(initialLoad.sessions);
