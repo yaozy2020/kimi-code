@@ -125,7 +125,7 @@ export function launchDesktop(
     spawn('/usr/bin/open', ['-n', '-a', target.bundle, ...envArgs, '--args', ...args], { stdio: 'ignore' });
   } else {
     ({ pid } = spawn(target.command, [...args, ...KEEP_RENDERING_ARGS], {
-      env: { ...process.env, ...appEnv, ELECTRON_RUN_AS_NODE: undefined },
+      env: { ...process.env, ...appEnv, ELECTRON_RUN_AS_NODE: undefined, KIMI_CODE_WATCH: undefined },
       stdio: 'ignore',
     }));
   }

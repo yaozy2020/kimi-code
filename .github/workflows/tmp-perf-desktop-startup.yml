@@ -6,60 +6,15 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: tmp-perf-desktop-startup
+  group: tmp-perf-desktop-startup-${{ github.run_id }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Package (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
-    defaults:
-      run:
-        shell: bash
-    env:
-      NODE_OPTIONS: ${{ startsWith(matrix.os, 'macos') && '--max-old-space-size=4096' || '' }}
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      KIMI_DESKTOP_NOTARIZE: 'false'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Package the app the way users install it, without the installer
-        run: pnpm --filter kimi-code-app run dist --dir
-      - name: Pack the app
-        run: |
-          cd apps/desktop/dist-app
-          ls -la
-          if [[ "$RUNNER_OS" == macOS ]]; then codesign --force --deep --sign - "mac-arm64/Kimi Code.app"; fi
-          for dir in linux-unpacked win-unpacked mac-arm64; do
-            if [[ -d "$dir" ]]; then tar -czf app.tgz "$dir"; fi
-          done
-          test -s app.tgz
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-${{ matrix.os }}
-          path: apps/desktop/dist-app/app.tgz
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 3
-
   measure:
     name: Measure ${{ matrix.suites }} (${{ matrix.os }})
-    needs: build
-    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -67,7 +22,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, suites: baseline }
-          - { os: macos-15, suites: baseline }
           - { os: windows-latest, suites: baseline }
     defaults:
       run:
@@ -88,6 +42,8 @@ jobs:
         with:
           name: app-${{ matrix.os }}
           path: .tmp/candidate
+          run-id: '51767168488'
+          github-token: ${{ github.token }}
       - name: Unpack the app
         run: |
           cd .tmp/candidate
