@@ -131,7 +131,7 @@ const RECORD_EVENTS = [
   SubagentSpawned,
   TaskStarted,
   FullCompactionBegin,
-  FullCompactionCancel,
+  ContextApplyCompaction,
   FullCompactionComplete,
   FullCompactionCancel,
   ContextClear,
