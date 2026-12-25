@@ -1,10 +1,9 @@
 import { createReadStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { protocol } from 'electron';
 
 import { log } from '../diagnostics/log';
-import { rendererAssets } from './renderer-assets';
 
 export const RENDERER_SCHEME = 'app';
 export const RENDERER_HOST = 'renderer';
@@ -99,7 +98,6 @@ export function rendererDevBase(raw: string | undefined): string | undefined {
 export async function handleRendererRequest(
   request: Request,
   getDistRoot: () => string | null,
-  onSent: (path: string, filePath: string) => void = () => {},
 ): Promise<Response> {
   const url = new URL(request.url);
   const rawTarget = request.url.slice(`${url.protocol}//${url.host}`.length);
@@ -131,7 +129,6 @@ export async function handleRendererRequest(
     }
   }
   const stream = createReadStream(target);
-  stream.once('end', () => onSent(rel, target));
   const headers: Record<string, string> = { 'content-type': mimeFor(target) };
   if (extname(target).toLowerCase() === '.html') {
     headers['document-policy'] = 'include-js-call-stacks-in-crash-reports';
@@ -159,18 +156,10 @@ export function createAssetFailureReporter(
   };
 }
 
-function trackSentAsset(path: string, filePath: string): void {
-  if (extname(filePath).toLowerCase() !== '.html') {
-    rendererAssets.assetSent(path);
-    return;
-  }
-  void readFile(filePath, 'utf8').then((html) => rendererAssets.pageSent(html), () => {});
-}
-
 export function registerRendererProtocol(getRendererDistRoot: () => string): void {
   const reportFailure = createAssetFailureReporter();
   protocol.handle(RENDERER_SCHEME, async (request) => {
-    const response = await handleRendererRequest(request, getRendererDistRoot, trackSentAsset);
+    const response = await handleRendererRequest(request, getRendererDistRoot);
     if (response.status >= 400) reportFailure(response.status, request.url);
     return response;
   });

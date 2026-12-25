@@ -820,33 +820,6 @@ describe('connect with a reserved port', () => {
     expect(mocks.trackDesktopEvent).toHaveBeenCalledWith('startup_connect_result', { ok: true, engine_process: 'inline' });
   });
 
-  it('starts the embedded server after the page files are sent, and without them when they take too long', async () => {
-    for (const sent of [true, false]) {
-      vi.resetModules();
-      mocks.startDesktopServer.mockReset();
-      mocks.startDesktopServer.mockResolvedValue(fakeHandle('http://127.0.0.1:50123'));
-      const { connect } = await importConnect();
-      const { rendererAssets } = await import('../../../src/main/app/renderer-assets');
-      reservePort(50123);
-      const win = fakeWindow();
-      let finishLoad = (): void => {};
-      win.loadURL.mockImplementation(() => new Promise<void>((resolve) => {
-        finishLoad = resolve;
-      }));
-      win.webContents.getURL.mockReturnValue('app://renderer/index.html?kimi_origin=http://127.0.0.1:50123');
-
-      const connecting = connect(win as unknown as MainWindow);
-      await vi.waitFor(() => expect(win.loadURL).toHaveBeenCalledOnce());
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(mocks.startDesktopServer).not.toHaveBeenCalled();
-
-      if (sent) rendererAssets.pageSent('');
-      await vi.waitFor(() => expect(mocks.startDesktopServer).toHaveBeenCalledOnce(), { timeout: sent ? 200 : 2_000 });
-      finishLoad();
-      await connecting;
-    }
-  });
-
   it('starts on another port and reloads the renderer when the reserved port was taken meanwhile', async () => {
     const { connect } = await importConnect();
     reservePort(50123);

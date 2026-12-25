@@ -286,32 +286,3 @@ describe('createAssetFailureReporter', () => {
     expect(lines).toHaveLength(200);
   });
 });
-
-describe('page assets', () => {
-  it('reports them sent once the page and every file it links were read to the end', async () => {
-    vi.resetModules();
-    const { registerRendererProtocol: register } = await import('../../../src/main/app/protocol');
-    const { rendererAssets } = await import('../../../src/main/app/renderer-assets');
-    const root = await mkdtemp(join(tmpdir(), 'kimi-renderer-'));
-    await mkdir(join(root, 'assets'), { recursive: true });
-    await writeFile(join(root, 'index.html'), '<link rel="icon" href="/favicon.ico"><script src="/boot.js"></script><script type="module" src="/assets/index.js"></script><link rel="stylesheet" href="/assets/style.css">');
-    for (const file of ['boot.js', 'assets/index.js', 'assets/style.css']) await writeFile(join(root, file), 'body');
-    electronMocks.handle.mockClear();
-    register(() => root);
-    const serve = electronMocks.handle.mock.calls[0]![1] as (request: Request) => Promise<Response>;
-    const load = async (path: string): Promise<void> => {
-      await (await serve({ url: `app://renderer${path}` } as Request)).text();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    };
-    let sent = false;
-    void rendererAssets.whenPageAssetsSent().then(() => {
-      sent = true;
-    });
-
-    for (const path of ['/index.html', '/boot.js', '/assets/index.js']) await load(path);
-    expect(sent).toBe(false);
-
-    await load('/assets/style.css');
-    await vi.waitFor(() => expect(sent).toBe(true));
-  });
-});
