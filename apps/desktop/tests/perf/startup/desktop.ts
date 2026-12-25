@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -22,6 +22,8 @@ export type StartupSteps = Readonly<Record<string, number>>;
 
 const STARTUP_LINE = /^(\S+) .*\[startup\] ([a-z-]+) at=\+(\d+)ms(?: painted=(\d+))?/;
 const USABLE_TIMEOUT_MS = 60_000;
+const QUIT_MS = 20_000;
+const ABNORMAL_EXIT = 'ended abnormally';
 const KEEP_RENDERING_ARGS = [
   '--disable-features=CalculateNativeWinOcclusion',
   '--disable-backgrounding-occluded-windows',
@@ -37,6 +39,10 @@ interface Target {
 
 export function profileAt(root: string): Profile {
   return { home: join(root, 'kimi-code-home'), userData: join(root, 'user-data'), projects: join(root, 'projects') };
+}
+
+function quitRequest(profile: Profile): string {
+  return join(profile.userData, 'perf-quit');
 }
 
 function resolveTarget(app: string): Target {
@@ -81,26 +87,24 @@ function signalIfRunning(pid: number, name: NodeJS.Signals): void {
   if (isRunning(pid)) process.kill(pid, name);
 }
 
-async function stopWindowsDesktop(pid: number): Promise<void> {
-  spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-  await until('the desktop app to be killed', () => !isRunning(pid), { timeoutMs: TIMEOUTS.wait, intervalMs: 50 });
+function mainProcessId(profile: Profile, spawned: number | undefined): number | undefined {
+  return process.platform === 'win32' ? spawned : profileProcessIds(profile).main;
 }
 
-async function stopDesktop(profile: Profile, pid: number | undefined): Promise<void> {
-  if (process.platform === 'win32') {
-    if (pid !== undefined) await stopWindowsDesktop(pid);
-    return;
-  }
-  const { main } = profileProcessIds(profile);
-  if (main !== undefined) {
-    signalIfRunning(main, 'SIGTERM');
-    try {
-      await until('the desktop app to exit', () => !isRunning(main), { timeoutMs: TIMEOUTS.wait, intervalMs: 50 });
-    } catch {
-      signalIfRunning(main, 'SIGKILL');
+async function stopDesktop(profile: Profile, spawned: number | undefined): Promise<void> {
+  const main = mainProcessId(profile, spawned);
+  if (main === undefined || !isRunning(main)) throw new Error('The desktop app exited before the harness asked it to quit');
+  writeFileSync(quitRequest(profile), '');
+  try {
+    await until('the desktop app to quit by itself', () => !isRunning(main), { timeoutMs: QUIT_MS, intervalMs: 50 });
+  } finally {
+    rmSync(quitRequest(profile), { force: true });
+    if (process.platform === 'win32') {
+      if (isRunning(main)) spawnSync('taskkill', ['/PID', String(main), '/T', '/F'], { stdio: 'ignore' });
+    } else {
+      for (const pid of profileProcessIds(profile).all) signalIfRunning(pid, 'SIGKILL');
     }
   }
-  for (const pid of profileProcessIds(profile).all) signalIfRunning(pid, 'SIGKILL');
 }
 
 export function launchDesktop(
@@ -112,7 +116,7 @@ export function launchDesktop(
   const target = resolveTarget(app);
   const log = join(profile.home, 'logs', 'kimi-code-desktop.log');
   const offset = existsSync(log) ? statSync(log).size : 0;
-  const appEnv = { ...target.env, KIMI_CODE_HOME: profile.home, KIMI_DISABLE_TELEMETRY: '1', ...env };
+  const appEnv = { ...target.env, KIMI_CODE_HOME: profile.home, KIMI_DISABLE_TELEMETRY: '1', KIMI_PERF_QUIT_FILE: quitRequest(profile), ...env };
   const args = [...target.args, `--user-data-dir=${profile.userData}`, ...extraArgs];
   let pid: number | undefined;
   const startedAt = Date.now();
@@ -170,7 +174,9 @@ export async function recordLaunch(app: string, profile: Profile, options: Launc
     );
     options.onVisible?.();
     if (options.lingerMs !== undefined) await sleep(options.lingerMs);
-    return { steps, log: run.log() };
+    const log = run.log();
+    if (log.includes(ABNORMAL_EXIT)) throw new Error('The launch before this one did not exit cleanly, so this sample is not a normal start');
+    return { steps, log };
   } finally {
     await run.stop();
   }

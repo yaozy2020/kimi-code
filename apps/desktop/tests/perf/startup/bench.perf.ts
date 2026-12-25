@@ -12,7 +12,6 @@ import { seedProfile } from './profile';
 const WARMUP_LINGER_MS = 6_000;
 const PROFILE_LINGER_MS = 9_000;
 const CLOUD_DELAY_MS = 100;
-const TRACE_CATEGORIES = 'toplevel,blink.user_timing,devtools.timeline,loading,navigation,v8,disabled-by-default-v8.cpu_profiler,disabled-by-default-v8.compile';
 
 interface Variant extends LaunchOptions {
   readonly app: string;
@@ -37,15 +36,8 @@ function delayed(where: 'MAIN' | 'CONFIG', ms: number): Variant {
 
 function variantsOf(name: string): Record<string, Variant> {
   if (name === 'baseline') return { candidate: { app: candidate } };
-  if (name === 'validate') {
-    return {
-      base: { app: candidate },
-      'main+50': delayed('MAIN', 50),
-      'main+200': delayed('MAIN', 200),
-      'config+50': delayed('CONFIG', 50),
-      'config+200': delayed('CONFIG', 200),
-    };
-  }
+  if (name === 'validate-main') return { base: { app: candidate }, 'main+50': delayed('MAIN', 50), 'main+200': delayed('MAIN', 200) };
+  if (name === 'validate-config') return { base: { app: candidate }, 'config+50': delayed('CONFIG', 50), 'config+200': delayed('CONFIG', 200) };
   if (name === 'compare') return { reference: { app: required('PERF_REFERENCE_APP') }, candidate: { app: candidate } };
   throw new Error(`Unknown PERF_BENCH_MODE: ${name}`);
 }
@@ -109,7 +101,7 @@ it('records launches until the session is on screen', async () => {
       mkdirSync(dir, { recursive: true });
       const traced = await launch({ app: candidate }, {
         lingerMs: PROFILE_LINGER_MS,
-        args: [`--trace-startup=${TRACE_CATEGORIES}`, `--trace-startup-file=${join(dir, 'trace.json')}`, '--trace-startup-duration=6', '--trace-startup-format=json'],
+env: { KIMI_PERF_TRACE_FILE: join(dir, 'trace.json') },
       });
       writeFileSync(join(dir, 'trace.log'), traced.log);
       const sampled = await launch({ app: candidate }, { lingerMs: PROFILE_LINGER_MS, env: { KIMI_PERF_CPU_PROFILE_DIR: dir } });

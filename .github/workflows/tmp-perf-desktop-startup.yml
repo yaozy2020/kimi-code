@@ -65,7 +65,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, suites: validate }
+          - { os: ubuntu-latest, suites: validate-main }
+          - { os: ubuntu-latest, suites: validate-config }
           - { os: ubuntu-latest, suites: baseline }
     defaults:
       run:
@@ -104,7 +105,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends imagemagick
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Check the milestone code directly
-        if: matrix.suites == 'validate'
+        if: matrix.suites == 'validate-main'
         run: pnpm --filter kimi-code-app exec vitest run tests/main/diagnostics/startup-milestones.test.ts tests/main/ipc/preload.test.ts tests/main/app tests/renderer/startupMilestones.test.ts tests/renderer/client/workspace-boot.test.ts
       - name: Seed the profile and measure
         env:
@@ -120,7 +121,7 @@ jobs:
           bench seed 1 0
           for suite in $SUITES; do
             case "$suite" in
-              validate) bench validate 9 0 ;;
+              validate-*) bench "$suite" 20 0 ;;
               baseline) bench baseline 15 1 ;;
             esac
           done
