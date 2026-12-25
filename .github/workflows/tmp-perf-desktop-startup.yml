@@ -1,0 +1,79 @@
+name: tmp perf desktop startup
+
+on:
+  push:
+    branches: [tmp/perf-desktop-startup]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmp-perf-desktop-startup
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Desktop startup (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      NODE_OPTIONS: ${{ runner.os == 'macOS' && '--max-old-space-size=4096' || '' }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      KIMI_DESKTOP_NOTARIZE: 'false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Package the app the way users install it, without the installer
+        run: pnpm --filter kimi-code-app run dist --dir
+      - name: Locate the packaged app
+        run: |
+          cd apps/desktop/dist-app
+          ls -la
+          case "$RUNNER_OS" in
+            Linux) app="$PWD/linux-unpacked/kimi-code" ;;
+            macOS) app="$PWD/mac-arm64/Kimi Code.app"; codesign --force --deep --sign - "$app" ;;
+            Windows) app="$(cygpath -w "$PWD/win-unpacked/Kimi Code.exe")" ;;
+          esac
+          test -e "$app"
+          echo "PERF_STARTUP_APP=$app" >> "$GITHUB_ENV"
+      - name: Prepare the Linux display
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/test-infra/install-desktop-deps.sh
+          sudo apt-get install -y --no-install-recommends imagemagick x11-apps
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Seed, validate the method, take the baseline and profiles
+        env:
+          PERF_STARTUP_PROFILE: ${{ runner.temp }}/startup-profile
+        run: |
+          prefix=()
+          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run --auto-servernum --server-args="-screen 0 1600x1000x24"); fi
+          bench() {
+            PERF_BENCH_MODE=$1 PERF_STARTUP_RUNS=$2 PERF_CPU_PROFILE=$3 PERF_SAMPLES_DIR="$RUNNER_TEMP/samples/$1" \
+              "${prefix[@]}" pnpm exec vitest run --config apps/desktop/tests/perf/startup/vitest.config.ts bench
+          }
+          uptime || true
+          bench seed 1 0
+          bench validate 9 0
+          bench baseline 15 1
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-startup-${{ matrix.os }}
+          path: ${{ runner.temp }}/samples
+          if-no-files-found: warn
+          retention-days: 14

@@ -32,6 +32,7 @@ import { sessionShellStore } from '../stores/sessionShell';
 const FIRST_LOAD_AUTH_RETRY_MS = 2000;
 const CLOUD_PREFETCH_IDLE_TIMEOUT_MS = 2000;
 const BOOT_STEP_PENDING_LOG_MS = 10_000;
+const PERF_DELAY_MS = typeof window === 'undefined' ? 0 : Number(new URLSearchParams(window.location.search).get('perf_delay') ?? 0);
 
 function bootErrorDetails(error: unknown): Record<string, unknown> {
   const value = typeof error === 'object' && error !== null ? error as Record<string, unknown> : undefined;
@@ -213,6 +214,7 @@ export function createWorkspaceBoot(deps: WorkspaceBootDeps) {
       if (!firstLoad) await trace('auth', 'check', (reportError) => authStore().checkAuth(reportError));
       options.signal.throwIfAborted();
       bootStage.value = 'config';
+      if (PERF_DELAY_MS > 0) await new Promise((resolve) => setTimeout(resolve, PERF_DELAY_MS));
       await trace('config', 'load', (reportError) => configStore().loadConfig(reportError));
       options.signal.throwIfAborted();
 

@@ -1,3 +1,4 @@
+import { delayMainForPerf } from '../diagnostics/perf-lab';
 import { app } from 'electron';
 
 import { startCrashReporter } from '../diagnostics/crash-reporter';
@@ -49,6 +50,7 @@ if (process.platform === 'win32' && process.argv.includes('--restore-lid-sleep-o
   if (!bootActivePrPreview()) {
     applyRuntimeEnvironmentOverrides();
     initMainLogging();
+    delayMainForPerf();
     enableMainCompileCache({
       userDataDir: app.getPath('userData'),
       version: app.getVersion(),

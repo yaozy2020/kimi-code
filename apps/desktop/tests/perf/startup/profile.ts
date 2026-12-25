@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createGitRepository, TIMEOUTS, until, writeKimiConfig } from '@moonshot-ai/testkit/fixtures';
 import { KapClient } from '@moonshot-ai/testkit/kap';
@@ -27,6 +28,7 @@ const PROMPTS = ['先看一下项目结构，告诉我这块逻辑在哪里实�
 const TOPICS = ['auth middleware', 'pagination cursor', 'retry backoff', 'cache invalidation', 'websocket reconnect', 'db migration', 'rate limiter', 'feature flag rollout', 'log redaction', 'build pipeline'];
 const OPENING_SESSION = { project: 'web-dashboard', title: '优化首屏加载速度', turns: 28 };
 const WORKERS = 6;
+const SETTLE_MS = 3_000;
 const TURN_TIMEOUT_MS = 120_000;
 
 function createRandom(): () => number {
@@ -148,6 +150,7 @@ export async function seedProfile(app: string, profile: Profile, sessions: numbe
     await Promise.all(Array.from({ length: WORKERS }, worker));
     await runSession(client, model, profile.projects, jobs[opening]!, opening);
     await client.closeSockets();
+    await sleep(SETTLE_MS);
     model.verify();
     return jobs.length;
   } finally {
