@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { log } from '../../../src/main/diagnostics/log';
 import { mimeFor, rendererUrl, rendererDevBase, handleRendererRequest, registerAppSchemes, registerRendererProtocol, createAssetFailureReporter } from '../../../src/main/app/protocol';
-import { rendererAssets } from '../../../src/main/app/renderer-assets';
 
 const electronMocks = vi.hoisted(() => ({ registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() }));
 vi.mock('electron', () => ({ protocol: electronMocks }));
@@ -290,12 +289,15 @@ describe('createAssetFailureReporter', () => {
 
 describe('page assets', () => {
   it('reports them sent once the page and every file it links were read to the end', async () => {
+    vi.resetModules();
+    const { registerRendererProtocol: register } = await import('../../../src/main/app/protocol');
+    const { rendererAssets } = await import('../../../src/main/app/renderer-assets');
     const root = await mkdtemp(join(tmpdir(), 'kimi-renderer-'));
     await mkdir(join(root, 'assets'), { recursive: true });
     await writeFile(join(root, 'index.html'), '<link rel="icon" href="/favicon.ico"><script src="/boot.js"></script><script type="module" src="/assets/index.js"></script><link rel="stylesheet" href="/assets/style.css">');
     for (const file of ['boot.js', 'assets/index.js', 'assets/style.css']) await writeFile(join(root, file), 'body');
     electronMocks.handle.mockClear();
-    registerRendererProtocol(() => root);
+    register(() => root);
     const serve = electronMocks.handle.mock.calls[0]![1] as (request: Request) => Promise<Response>;
     const load = async (path: string): Promise<void> => {
       await (await serve({ url: `app://renderer${path}` } as Request)).text();
