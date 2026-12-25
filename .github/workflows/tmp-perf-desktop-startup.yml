@@ -58,9 +58,18 @@ jobs:
           retention-days: 3
 
   check:
-    name: Related tests
+    name: Check ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: kap-server types, run: pnpm --filter @moonshot-ai/kap-server run typecheck }
+          - { name: kap-server tests, run: pnpm --filter @moonshot-ai/kap-server exec vitest run }
+          - { name: desktop types, run: pnpm --filter kimi-code-app run typecheck }
+          - { name: desktop renderer tests, run: pnpm --filter kimi-code-app exec vitest run tests/renderer }
+          - { name: desktop main tests, run: pnpm --filter kimi-code-app exec vitest run tests/main/diagnostics tests/main/ipc tests/main/app }
     env:
       KIMI_SKIP_DESKTOP_PTY_REBUILD: '1'
     steps:
@@ -73,11 +82,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @moonshot-ai/kap-server run typecheck
-      - if: ${{ !cancelled() }}
-        run: pnpm --filter @moonshot-ai/kap-server exec vitest run
-      - if: ${{ !cancelled() }}
-        run: pnpm --filter kimi-code-app exec vitest run tests/main/diagnostics/startup-milestones.test.ts tests/main/ipc/preload.test.ts tests/main/app tests/renderer/startupMilestones.test.ts tests/renderer/client/workspace-boot.test.ts
+      - run: ${{ matrix.run }}
 
   measure:
     name: Measure ${{ matrix.suites }} (${{ matrix.os }})
@@ -88,7 +93,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, suites: compare, reference_run: '51772692050' }
+          - { os: ubuntu-latest, suites: compare, reference_run: '51773651551' }
     defaults:
       run:
         shell: bash
