@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { startHttpFixture } from '@moonshot-ai/testkit/fixtures';
 import { expect, it } from 'vitest';
 
-import { profileAt, recordLaunch, type LaunchOptions, type MeasuredLaunch, type StartupSteps } from './desktop';
+import { profileAt, recordLaunch, type LaunchOptions, type MeasuredLaunch, type Profile, type StartupSteps } from './desktop';
 import { seedProfile } from './profile';
 
 const WARMUP_LINGER_MS = 6_000;
@@ -15,6 +15,7 @@ const CLOUD_DELAY_MS = 100;
 
 interface Variant extends LaunchOptions {
   readonly app: string;
+  readonly profile?: Profile;
 }
 
 function required(name: string): string {
@@ -28,7 +29,9 @@ const reference = process.env['PERF_REFERENCE_APP'];
 const mode = required('PERF_BENCH_MODE');
 const rounds = Number(required('PERF_STARTUP_RUNS'));
 const out = required('PERF_SAMPLES_DIR');
-const profile = profileAt(required('PERF_STARTUP_PROFILE'));
+const profileRoot = required('PERF_STARTUP_PROFILE');
+const profile = profileAt(profileRoot);
+const referenceProfile: Profile = { ...profileAt(`${profileRoot}-reference`), projects: profile.projects };
 
 function delayed(where: 'MAIN' | 'CONFIG', ms: number): Variant {
   return { app: candidate, env: { [`KIMI_PERF_DELAY_${where}_MS`]: String(ms) } };
@@ -38,7 +41,7 @@ function variantsOf(name: string): Record<string, Variant> {
   if (name === 'baseline') return { candidate: { app: candidate } };
   if (name === 'validate-main') return { base: { app: candidate }, 'main+50': delayed('MAIN', 50), 'main+200': delayed('MAIN', 200) };
   if (name === 'validate-config') return { base: { app: candidate }, 'config+50': delayed('CONFIG', 50), 'config+200': delayed('CONFIG', 200) };
-  if (name === 'compare') return { reference: { app: required('PERF_REFERENCE_APP') }, candidate: { app: candidate } };
+  if (name === 'compare') return { reference: { app: required('PERF_REFERENCE_APP'), profile: referenceProfile }, candidate: { app: candidate } };
   throw new Error(`Unknown PERF_BENCH_MODE: ${name}`);
 }
 
@@ -70,7 +73,7 @@ it('records launches until the session is on screen', async () => {
       response.end('{}');
     }, CLOUD_DELAY_MS);
   });
-  const launch = (variant: Variant, extra: LaunchOptions = {}): Promise<MeasuredLaunch> => recordLaunch(variant.app, profile, {
+  const launch = (variant: Variant, extra: LaunchOptions = {}): Promise<MeasuredLaunch> => recordLaunch(variant.app, variant.profile ?? profile, {
     ...variant,
     ...extra,
     env: { KIMI_CODE_BASE_URL: cloud.origin, ...variant.env, ...extra.env },
@@ -81,9 +84,13 @@ it('records launches until the session is on screen', async () => {
     if (mode === 'seed') return;
 
     const variants = Object.entries(variantsOf(mode));
-    for (const app of new Set(variants.map(([, variant]) => variant.app))) {
+    if (mode === 'compare') {
+      cpSync(profile.home, referenceProfile.home, { recursive: true, preserveTimestamps: true });
+      cpSync(profile.userData, referenceProfile.userData, { recursive: true, preserveTimestamps: true });
+    }
+    for (const { app, profile: own } of new Map(variants.map(([, variant]) => [variant.app, variant])).values()) {
       for (let warmup = 0; warmup < 2; warmup += 1) {
-        await launch({ app }, { lingerMs: WARMUP_LINGER_MS, onVisible: () => screenshot(join(out, `visible-${warmup}.png`)) });
+        await launch({ app, profile: own }, { lingerMs: WARMUP_LINGER_MS, onVisible: () => screenshot(join(out, `visible-${warmup}.png`)) });
       }
     }
     for (let round = 0; round < rounds; round += 1) {
@@ -101,7 +108,7 @@ it('records launches until the session is on screen', async () => {
       mkdirSync(dir, { recursive: true });
       const traced = await launch({ app: candidate }, {
         lingerMs: PROFILE_LINGER_MS,
-env: { KIMI_PERF_TRACE_FILE: join(dir, 'trace.json') },
+        env: { KIMI_PERF_TRACE_FILE: join(dir, 'trace.json') },
       });
       writeFileSync(join(dir, 'trace.log'), traced.log);
       const active = await launch({ app: candidate }, { lingerMs: PROFILE_LINGER_MS, env: { KIMI_PERF_ACTIVITY_FILE: join(dir, 'activity.log') } });

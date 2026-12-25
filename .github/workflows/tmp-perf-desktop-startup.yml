@@ -13,15 +13,82 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build:
+    name: Package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      NODE_OPTIONS: ${{ startsWith(matrix.os, 'macos') && '--max-old-space-size=4096' || '' }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      KIMI_DESKTOP_NOTARIZE: 'false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Package the app the way users install it, without the installer
+        run: pnpm --filter kimi-code-app run dist --dir
+      - name: Pack the app
+        run: |
+          cd apps/desktop/dist-app
+          ls -la
+          if [[ "$RUNNER_OS" == macOS ]]; then codesign --force --deep --sign - "mac-arm64/Kimi Code.app"; fi
+          for dir in linux-unpacked win-unpacked mac-arm64; do
+            if [[ -d "$dir" ]]; then tar -czf app.tgz "$dir"; fi
+          done
+          test -s app.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-${{ matrix.os }}
+          path: apps/desktop/dist-app/app.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
+  check:
+    name: Related tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KIMI_SKIP_DESKTOP_PTY_REBUILD: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @moonshot-ai/kap-server run typecheck
+      - if: ${{ !cancelled() }}
+        run: pnpm --filter @moonshot-ai/kap-server exec vitest run
+      - if: ${{ !cancelled() }}
+        run: pnpm --filter kimi-code-app exec vitest run tests/main/diagnostics/startup-milestones.test.ts tests/main/ipc/preload.test.ts tests/main/app tests/renderer/startupMilestones.test.ts tests/renderer/client/workspace-boot.test.ts
+
   measure:
     name: Measure ${{ matrix.suites }} (${{ matrix.os }})
+    needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, suites: baseline }
+          - { os: ubuntu-latest, suites: compare, reference_run: '51772692050' }
     defaults:
       run:
         shell: bash
@@ -41,8 +108,25 @@ jobs:
         with:
           name: app-${{ matrix.os }}
           path: .tmp/candidate
-          run-id: '51767168488'
+      - uses: actions/download-artifact@v8
+        if: matrix.reference_run
+        with:
+          name: app-${{ matrix.os }}
+          path: .tmp/reference
+          run-id: ${{ matrix.reference_run }}
           github-token: ${{ github.token }}
+      - name: Unpack the reference
+        if: matrix.reference_run
+        run: |
+          cd .tmp/reference
+          tar -xzf app.tgz
+          case "$RUNNER_OS" in
+            Linux) app="$PWD/linux-unpacked/kimi-code" ;;
+            macOS) app="$PWD/mac-arm64/Kimi Code.app" ;;
+            Windows) app="$(cygpath -w "$PWD/win-unpacked/Kimi Code.exe")" ;;
+          esac
+          test -e "$app"
+          echo "PERF_REFERENCE_APP=$app" >> "$GITHUB_ENV"
       - name: Unpack the app
         run: |
           cd .tmp/candidate
@@ -60,9 +144,6 @@ jobs:
           bash scripts/test-infra/install-desktop-deps.sh
           sudo apt-get install -y --no-install-recommends imagemagick
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Check the milestone code directly
-        if: matrix.os == 'ubuntu-latest'
-        run: pnpm --filter kimi-code-app exec vitest run tests/main/diagnostics/startup-milestones.test.ts tests/main/ipc/preload.test.ts tests/main/app tests/renderer/startupMilestones.test.ts tests/renderer/client/workspace-boot.test.ts
       - name: Seed the profile and measure
         env:
           SUITES: ${{ matrix.suites }}
@@ -78,6 +159,7 @@ jobs:
           for suite in $SUITES; do
             case "$suite" in
               validate-*) bench "$suite" 20 0 ;;
+              compare) bench compare 20 1 ;;
               baseline) bench baseline 15 1 ;;
               inspect) bench baseline 1 1 ;;
             esac
