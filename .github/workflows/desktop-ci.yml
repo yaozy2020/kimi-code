@@ -141,11 +141,20 @@ jobs:
               --exclude='**/tests/renderer/core/reconnect/**' --no-color --silent --reporter=default --reporter=json \
               "--outputFile.json=$RUNNER_TEMP/results-$turn.json" || echo "Vitest ended with $?"
           done
-      - name: Check that there are results
-        shell: bash
+      # The report carries every screenshot and log inline, up to 100 MB a job. Only the verdicts are needed.
+      - name: Check that there are results and keep only the verdicts
+        shell: node {0}
         run: |
-          ls -l "$RUNNER_TEMP/results"*.json
-          for file in "$RUNNER_TEMP/results"*.json; do node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$file"; done
+          const { readdirSync, readFileSync, writeFileSync } = require('node:fs');
+          const { join } = require('node:path');
+          const dir = process.env.RUNNER_TEMP;
+          const files = readdirSync(dir).filter(name => /^results(-\d+)?\.json$/.test(name));
+          if (files.length === 0) throw new Error('The run wrote no results');
+          const heavy = new Set(['attachments', 'stdout', 'stderr', 'steps']);
+          for (const name of files) {
+            const report = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+            writeFileSync(join(dir, name), JSON.stringify(report, (key, value) => (heavy.has(key) ? undefined : value)));
+          }
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
