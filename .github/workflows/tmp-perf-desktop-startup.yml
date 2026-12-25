@@ -13,60 +13,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Package (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-    defaults:
-      run:
-        shell: bash
-    env:
-      NODE_OPTIONS: ${{ startsWith(matrix.os, 'macos') && '--max-old-space-size=4096' || '' }}
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      KIMI_DESKTOP_NOTARIZE: 'false'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Package the app the way users install it, without the installer
-        run: pnpm --filter kimi-code-app run dist --dir
-      - name: Pack the app
-        run: |
-          cd apps/desktop/dist-app
-          ls -la
-          if [[ "$RUNNER_OS" == macOS ]]; then codesign --force --deep --sign - "mac-arm64/Kimi Code.app"; fi
-          for dir in linux-unpacked win-unpacked mac-arm64; do
-            if [[ -d "$dir" ]]; then tar -czf app.tgz "$dir"; fi
-          done
-          test -s app.tgz
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-${{ matrix.os }}
-          path: apps/desktop/dist-app/app.tgz
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 3
-
   measure:
     name: Measure ${{ matrix.suites }} (${{ matrix.os }})
-    needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, suites: inspect }
+          - { os: macos-15, suites: baseline }
     defaults:
       run:
         shell: bash
@@ -86,6 +41,8 @@ jobs:
         with:
           name: app-${{ matrix.os }}
           path: .tmp/candidate
+          run-id: '51767168488'
+          github-token: ${{ github.token }}
       - name: Unpack the app
         run: |
           cd .tmp/candidate
@@ -117,7 +74,7 @@ jobs:
             PERF_BENCH_MODE=$1 PERF_STARTUP_RUNS=$2 PERF_CPU_PROFILE=$3 PERF_SAMPLES_DIR="$RUNNER_TEMP/samples/$1" \
               ${prefix[@]+"${prefix[@]}"} pnpm exec vitest run --config apps/desktop/tests/perf/startup/vitest.config.ts bench
           }
-          bench seed 1 0
+          NODE_OPTIONS=--max-old-space-size=4096 bench seed 1 0
           for suite in $SUITES; do
             case "$suite" in
               validate-*) bench "$suite" 20 0 ;;
