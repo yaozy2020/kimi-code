@@ -13,6 +13,7 @@ import { desktopServerSecret, setEmbeddedServerOrigin } from './server-auth';
 import { startShellEnvProbe } from '../system/shell-env';
 import { setServerRegionSource } from './region';
 import { rendererUrl, rendererDevBase } from '../app/protocol';
+import { rendererAssets } from '../app/renderer-assets';
 import { isLinuxNativeTitleBar, isOnboarded, isVibrancyEnabled } from '../app/ui-state';
 import { resolveConnectTarget } from './connect-target';
 import { dataUrl, errorHtml, updateTimeoutHtml, waitingHtml } from '../app/screens';
@@ -39,6 +40,18 @@ type ConnectFailurePhase = NonNullable<StartupConnectResultEvent['failure_phase'
 
 let connectQueue: Promise<void> = Promise.resolve();
 
+async function sendPageAssets(load: RendererLoad): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    rendererAssets.whenPageAssetsSent(),
+    load.settled,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PAGE_ASSETS_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
 export function rendererDistRoot(): string {
   const previewDist = resolvePrPreviewRendererDistRoot();
   if (previewDist !== null) return previewDist;
@@ -47,6 +60,7 @@ export function rendererDistRoot(): string {
     : join(app.getAppPath(), 'desktop-dist');
 }
 
+const PAGE_ASSETS_WAIT_MS = 500;
 const WEB_ASSETS_WAIT_INTERVAL_MS = 2_000;
 const WEB_ASSETS_WAIT_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -373,6 +387,10 @@ async function connectOnce(win: MainWindow): Promise<void> {
             log.warn(
               '[kimi-desktop] dev mode: desktop-dist web assets not found; Remote Control links will 404. Run `pnpm --filter kimi-code-app run build:renderer` once to build them.',
             );
+          }
+          if (early.load !== null && devBase === undefined && engineProcess === 'inline') {
+            await sendPageAssets(early.load);
+            if (serverCloseRequested) return null;
           }
           const serverStartedAt = Date.now();
           logStartup('server-start');

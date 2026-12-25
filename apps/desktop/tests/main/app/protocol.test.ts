@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { log } from '../../../src/main/diagnostics/log';
 import { mimeFor, rendererUrl, rendererDevBase, handleRendererRequest, registerAppSchemes, registerRendererProtocol, createAssetFailureReporter } from '../../../src/main/app/protocol';
+import { rendererAssets } from '../../../src/main/app/renderer-assets';
 
 const electronMocks = vi.hoisted(() => ({ registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() }));
 vi.mock('electron', () => ({ protocol: electronMocks }));
@@ -284,5 +285,31 @@ describe('createAssetFailureReporter', () => {
     const report = createAssetFailureReporter((line) => lines.push(line));
     for (let i = 0; i < 250; i += 1) report(404, `app://renderer/assets/chunk-${i}.js`);
     expect(lines).toHaveLength(200);
+  });
+});
+
+describe('page assets', () => {
+  it('reports them sent once the page and every file it links were read to the end', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'kimi-renderer-'));
+    await mkdir(join(root, 'assets'), { recursive: true });
+    await writeFile(join(root, 'index.html'), '<link rel="icon" href="/favicon.ico"><script src="/boot.js"></script><script type="module" src="/assets/index.js"></script><link rel="stylesheet" href="/assets/style.css">');
+    for (const file of ['boot.js', 'assets/index.js', 'assets/style.css']) await writeFile(join(root, file), 'body');
+    electronMocks.handle.mockClear();
+    registerRendererProtocol(() => root);
+    const serve = electronMocks.handle.mock.calls[0]![1] as (request: Request) => Promise<Response>;
+    const load = async (path: string): Promise<void> => {
+      await (await serve({ url: `app://renderer${path}` } as Request)).text();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    let sent = false;
+    void rendererAssets.whenPageAssetsSent().then(() => {
+      sent = true;
+    });
+
+    for (const path of ['/index.html', '/boot.js', '/assets/index.js']) await load(path);
+    expect(sent).toBe(false);
+
+    await load('/assets/style.css');
+    await vi.waitFor(() => expect(sent).toBe(true));
   });
 });
