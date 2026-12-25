@@ -104,6 +104,10 @@ it('records launches until the session is on screen', async () => {
 env: { KIMI_PERF_TRACE_FILE: join(dir, 'trace.json') },
       });
       writeFileSync(join(dir, 'trace.log'), traced.log);
+      const active = await launch({ app: candidate }, { lingerMs: PROFILE_LINGER_MS, env: { KIMI_PERF_ACTIVITY_FILE: join(dir, 'activity.log') } });
+      writeFileSync(join(dir, 'activity-startup.log'), active.log);
+      const rendered = await launch({ app: candidate }, { lingerMs: PROFILE_LINGER_MS, env: { KIMI_PERF_RENDERER_PROFILE: join(dir, 'renderer.cpuprofile') } });
+      writeFileSync(join(dir, 'renderer.log'), rendered.log);
       const sampled = await launch({ app: candidate }, { lingerMs: PROFILE_LINGER_MS, env: { KIMI_PERF_CPU_PROFILE_DIR: dir } });
       writeFileSync(join(dir, 'main.log'), sampled.log);
     }

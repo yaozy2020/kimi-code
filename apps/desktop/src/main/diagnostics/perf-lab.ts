@@ -1,4 +1,6 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import childProcess from 'node:child_process';
+import { subscribe } from 'node:diagnostics_channel';
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import { join } from 'node:path';
 
@@ -74,5 +76,51 @@ if (traceFile !== undefined) {
       traceConfig: { includedCategories: TRACE_CATEGORIES },
     });
     setTimeout(() => void devtools.sendCommand('Tracing.end'), TRACE_MS);
+  });
+}
+
+const activityFile = process.env['KIMI_PERF_ACTIVITY_FILE'];
+if (activityFile !== undefined) {
+  const lines: string[] = [];
+  const note = (kind: string, detail: string, tookMs?: number): void => {
+    lines.push(`${Date.now()} +${Math.round(process.uptime() * 1000)} ${kind} ${tookMs === undefined ? '' : `took=${tookMs.toFixed(1)} `}${detail}`);
+  };
+  const spawn = childProcess.spawn;
+  childProcess.spawn = ((command: string, args: readonly string[], options: childProcess.SpawnOptions) => {
+    const startedAt = performance.now();
+    const child = spawn(command, args, options);
+    note('spawn', `${command} ${Array.isArray(args) ? args.join(' ').slice(0, 160) : ''}`, performance.now() - startedAt);
+    return child;
+  }) as typeof childProcess.spawn;
+  subscribe('http.server.request.start', (message) => {
+    const { request, response } = message as { request: { method: string; url: string }; response: { once: (event: 'finish', done: () => void) => void } };
+    const startedAt = performance.now();
+    note('http-start', `${request.method} ${request.url}`);
+    response.once('finish', () => note('http-end', `${request.method} ${request.url}`, performance.now() - startedAt));
+  });
+  setTimeout(() => appendFileSync(activityFile, `${lines.join('\n')}\n`), PROFILE_MS);
+}
+
+const rendererProfile = process.env['KIMI_PERF_RENDERER_PROFILE'];
+if (rendererProfile !== undefined) {
+  app.once('browser-window-created', (_event, win) => {
+    const { webContents } = win;
+    let started = false;
+    webContents.on('did-navigate', (_navigation, url) => {
+      if (started || !url.startsWith('app://renderer')) return;
+      started = true;
+      const { debugger: devtools } = webContents;
+      devtools.attach('1.3');
+      void devtools.sendCommand('Profiler.enable');
+      void devtools.sendCommand('Performance.enable');
+      void devtools.sendCommand('Profiler.setSamplingInterval', { interval: SAMPLING_INTERVAL_US });
+      void devtools.sendCommand('Profiler.start');
+      setTimeout(() => {
+        void Promise.all([devtools.sendCommand('Profiler.stop'), devtools.sendCommand('Performance.getMetrics')]).then(([stopped, metrics]) => {
+          writeFileSync(rendererProfile, JSON.stringify((stopped as { profile: unknown }).profile));
+          writeFileSync(`${rendererProfile}.metrics.json`, JSON.stringify(metrics));
+        });
+      }, TRACE_MS);
+    });
   });
 }
