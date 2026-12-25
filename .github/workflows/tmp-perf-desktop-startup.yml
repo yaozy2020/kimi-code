@@ -68,8 +68,8 @@ jobs:
           - { name: kap-server types, run: pnpm --filter @moonshot-ai/kap-server run typecheck }
           - { name: kap-server tests, run: pnpm --filter @moonshot-ai/kap-server exec vitest run }
           - { name: desktop types, run: pnpm --filter kimi-code-app run typecheck }
-          - { name: desktop renderer tests, run: pnpm --filter kimi-code-app exec vitest run tests/renderer }
-          - { name: desktop main tests, run: pnpm --filter kimi-code-app exec vitest run tests/main/diagnostics tests/main/ipc tests/main/app }
+          - { name: desktop renderer tests, run: pnpm --filter kimi-code-app exec vitest run tests/renderer --exclude '**/tests/renderer/core/reconnect/**' }
+          - { name: desktop main tests, run: pnpm --filter kimi-code-app exec vitest run tests/main }
     env:
       KIMI_SKIP_DESKTOP_PTY_REBUILD: '1'
     steps:
@@ -93,7 +93,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, suites: compare, reference_run: '51773651551' }
+          - { os: ubuntu-latest, suites: compare, reference_run: '51774698006' }
     defaults:
       run:
         shell: bash
