@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { TIMEOUTS, until } from '@moonshot-ai/testkit/fixtures';
+import { until } from '@moonshot-ai/testkit/fixtures';
 
 export interface Profile {
   readonly home: string;

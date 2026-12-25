@@ -2,10 +2,11 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import { join } from 'node:path';
 
-import { app, contentTracing } from 'electron';
+import { app } from 'electron';
 
 const SAMPLING_INTERVAL_US = 200;
 const PROFILE_MS = 8_000;
+const TRACE_MS = 5_000;
 const QUIT_POLL_MS = 50;
 const QUIT_POLL_FALLBACK_MS = 5_000;
 const TRACE_CATEGORIES = [
@@ -56,8 +57,22 @@ export function quitOnPerfRequest(onStartupStep: (listener: (entry: { step: stri
 
 const traceFile = process.env['KIMI_PERF_TRACE_FILE'];
 if (traceFile !== undefined) {
-  void app.whenReady().then(async () => {
-    await contentTracing.startRecording({ included_categories: TRACE_CATEGORIES });
-    setTimeout(() => void contentTracing.stopRecording(traceFile), PROFILE_MS);
+  app.once('browser-window-created', (_event, win) => {
+    const { debugger: devtools } = win.webContents;
+    devtools.attach('1.3');
+    const readStream = async (handle: string): Promise<string> => {
+      const { data, eof } = (await devtools.sendCommand('IO.read', { handle, size: 1_048_576 })) as { data: string; eof: boolean };
+      return eof ? data : data + (await readStream(handle));
+    };
+    devtools.on('message', (_message, method, params: { stream?: string }) => {
+      if (method !== 'Tracing.tracingComplete' || params.stream === undefined) return;
+      void readStream(params.stream).then((text) => writeFileSync(traceFile, text));
+    });
+    void devtools.sendCommand('Tracing.start', {
+      transferMode: 'ReturnAsStream',
+      streamFormat: 'json',
+      traceConfig: { includedCategories: TRACE_CATEGORIES },
+    });
+    setTimeout(() => void devtools.sendCommand('Tracing.end'), TRACE_MS);
   });
 }
