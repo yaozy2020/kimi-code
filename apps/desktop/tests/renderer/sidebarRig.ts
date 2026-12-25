@@ -5,7 +5,7 @@ import { initClientApi, resetClientApi } from '../../src/renderer/client/client/
 import { setKimiClientDeps } from '../../src/renderer/client/client/deps';
 import { startKimiClient } from '../../src/renderer/client/client/startKimiClient';
 import { useWorkspaceBoot } from '../../src/renderer/client/composables/useWorkspaceBoot';
-import { whenActiveSessionShown } from '../../src/renderer/client/composables/whenActiveSessionShown';
+import { useFlatSessions } from '../../src/renderer/client/composables/useFlatSessions';
 import {
   pinnedOrderStore,
   sessionListStore,
@@ -133,7 +133,8 @@ export async function openSidebar(scene: SidebarScene = {}) {
     ],
   });
   await useWorkspaceBoot().load();
-  await whenActiveSessionShown();
+  void useFlatSessions().ensureFlatSessions();
+  void sessionListStore().ensureDoneSessions();
   await settle();
   sessionsStore().activeSessionId = scene.active;
   await settle();
